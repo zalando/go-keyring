@@ -81,6 +81,25 @@ error and no partial list. Callers should check the error before treating the
 result as a complete inventory. A service with no matching items still returns
 an empty list without an error.
 
+## Expired API tokens
+
+The keyring stores opaque strings; it does not know whether an API token has
+expired or how to refresh it. An application can store the token and its
+provider-supplied expiry together, for example as JSON with `token` and `expire`
+(an RFC3339 timestamp). Validate that metadata in the application before use.
+Do not infer that every authentication failure means expiry.
+
+When the recorded expiry is reached, tell the user to obtain a replacement from
+the provider's token-management page. Read the new token with terminal echo
+disabled, then call `Set` with the **same service and username**, including the
+new expiry. Check its error; if saving fails, do not report successful renewal.
+Do not put tokens in command-line arguments, logs, or error messages.
+
+`Set` replaces the existing entry; deleting the old entry first is unnecessary.
+Do not automatically renew OAuth tokens: that requires the provider's documented
+refresh flow and is outside this library's scope. The replacement regression
+uses only synthetic tokens and a disposable test keyring.
+
 ## Direct CLI Usage
 
 While this library provides a convenient Go API, you can also interact with the system keyring directly using OS-specific command-line tools. This can be useful for debugging, scripting, or understanding what the library does under the hood. You can use the CLI to set-up the secrets from a script and then access them from Go, or vice-versa.
@@ -224,6 +243,18 @@ They are skipped if `dbus-run-session` is unavailable. To run them alone:
 ```sh
 go test -race -run '^TestSecretServiceListUsers$' .
 ```
+
+`TestReplaceExpiredToken` exercises real backend storage: it reads an expired
+synthetic record, replaces its token and expiry, and checks that only one entry
+exists. Run it against a disposable keyring, not your personal keyring:
+
+```sh
+go test -race -run '^TestReplaceExpiredToken$' .
+```
+
+On Ubuntu 24.04 this requires an unlocked Secret Service on the session bus.
+On Windows it uses Windows Credential Manager. Cross-compilation alone does
+not validate native Windows storage behavior.
 
 ### Mocking
 

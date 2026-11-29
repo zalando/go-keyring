@@ -1,12 +1,14 @@
 package keyring
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"runtime"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -14,6 +16,50 @@ const (
 	user     = "test-user"
 	password = "test-password"
 )
+
+func TestReplaceExpiredToken(t *testing.T) {
+	const tokenService = "test-service-token-renewal"
+	const tokenUser = "test-account"
+	t.Cleanup(func() {
+		if err := Delete(tokenService, tokenUser); err != nil {
+			t.Errorf("delete test token: %v", err)
+		}
+	})
+
+	requireToken := func(value string, expired bool) {
+		t.Helper()
+		stored, err := Get(tokenService, tokenUser)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record struct {
+			Token  string    `json:"token"`
+			Expire time.Time `json:"expire"`
+		}
+		if err := json.Unmarshal([]byte(stored), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Token != value || !record.Expire.After(time.Now()) != expired {
+			t.Fatal("stored token or expiry metadata was not updated as expected")
+		}
+	}
+
+	if err := Set(tokenService, tokenUser, `{"token":"expired-test-token","expire":"2000-01-01T00:00:00Z"}`); err != nil {
+		t.Fatal(err)
+	}
+	requireToken("expired-test-token", true)
+	if err := Set(tokenService, tokenUser, `{"token":"replacement-test-token","expire":"2099-01-01T00:00:00Z"}`); err != nil {
+		t.Fatal(err)
+	}
+	requireToken("replacement-test-token", false)
+	users, err := ListUsers(tokenService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(users) != 1 || users[0] != tokenUser {
+		t.Fatalf("token replacement must update the same entry, got users=%v", users)
+	}
+}
 
 // TestSet tests setting a user and password in the keyring.
 func TestSet(t *testing.T) {
