@@ -83,22 +83,66 @@ an empty list without an error.
 
 ## Expired API tokens
 
-The keyring stores opaque strings; it does not know whether an API token has
-expired or how to refresh it. An application can store the token and its
-provider-supplied expiry together, for example as JSON with `token` and `expire`
-(an RFC3339 timestamp). Validate that metadata in the application before use.
-Do not infer that every authentication failure means expiry.
+Ordinary `Set` and `Get` still store opaque strings without prompting.
+For opt-in expiry-aware reads, use `SetToken` and `GetToken`. `Token` stores
+`Value` and provider-supplied `Expire` as JSON `token`/RFC3339 `expire`.
+`SetToken` requires a nonempty token and a future expiry.
+
+`GetToken(service, user, renew)` returns an unexpired token without calling
+`renew`. At expiry (including the boundary), it invokes the callback with the
+service and username, validates the replacement, and saves it under the same
+entry before returning it. With a nil callback it returns `ErrTokenExpired`
+and no token. Invalid records, cancellation, invalid replacement expiry, and
+save errors return no token and do not report successful renewal.
+The callback owns the prompt and any provider validation; it is never passed
+the expired secret. Do not infer that every authentication failure means expiry.
 
 When the recorded expiry is reached, tell the user to obtain a replacement from
 the provider's token-management page. Read the new token with terminal echo
-disabled, then call `Set` with the **same service and username**, including the
-new expiry. Check its error; if saving fails, do not report successful renewal.
+disabled and return it with its new expiry from the callback. Check the
+`GetToken` error; if saving fails, do not report successful renewal.
 Do not put tokens in command-line arguments, logs, or error messages.
 
 `Set` replaces the existing entry; deleting the old entry first is unnecessary.
 Do not automatically renew OAuth tokens: that requires the provider's documented
 refresh flow and is outside this library's scope. The replacement regression
 uses only synthetic tokens and a disposable test keyring.
+
+### Terminal renewal callback
+
+An application can supply the following callback to
+`keyring.GetToken("github.com", "work", renewToken)`. Add `golang.org/x/term`
+to the **application's** module for portable hidden terminal input. The library
+does not force a terminal or GUI dependency on callers.
+
+```go
+// Application imports: fmt, os, time, github.com/zalando/go-keyring,
+// and golang.org/x/term.
+func renewToken(service, user string) (keyring.Token, error) {
+    fmt.Fprintf(os.Stderr, "%s/%s expired; obtain a replacement from the provider.\nNew token: ", service, user)
+    value, err := term.ReadPassword(int(os.Stdin.Fd()))
+    fmt.Fprintln(os.Stderr)
+    if err != nil {
+        return keyring.Token{}, err
+    }
+    fmt.Fprint(os.Stderr, "New provider expiry (RFC3339): ")
+    var expiry string
+    if _, err := fmt.Fscanln(os.Stdin, &expiry); err != nil {
+        return keyring.Token{}, err
+    }
+    expires, err := time.Parse(time.RFC3339, expiry)
+    if err != nil {
+        return keyring.Token{}, err
+    }
+    return keyring.Token{Value: string(value), Expire: expires}, nil
+}
+```
+
+Do not include tokens in callback errors. Read the returned `Token.Value` only
+after checking the error. Keep account identifiers distinct; for example,
+`github.com/personal`, `github.com/work`, and `gitlab.example.com/work`.
+Renewal is not a compare-and-swap transaction: coordinate concurrent writers
+in the application. Expiry metadata does not prove provider validity.
 
 ## Direct CLI Usage
 

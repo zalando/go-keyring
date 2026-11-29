@@ -48,8 +48,19 @@ func TestReplaceExpiredToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireToken("expired-test-token", true)
-	if err := Set(tokenService, tokenUser, `{"token":"replacement-test-token","expire":"2099-01-01T00:00:00Z"}`); err != nil {
+	calls := 0
+	_, err := GetToken(tokenService, tokenUser, func(service, user string) (Token, error) {
+		calls++
+		if service != tokenService || user != tokenUser {
+			t.Fatal("renewal selected the wrong keyring entry")
+		}
+		return Token{Value: "replacement-test-token", Expire: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)}, nil
+	})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatal("expired read did not request a replacement")
 	}
 	requireToken("replacement-test-token", false)
 	users, err := ListUsers(tokenService)
