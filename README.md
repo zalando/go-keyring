@@ -73,6 +73,14 @@ func main() {
 
 ```
 
+## Listing configured users
+
+`ListUsers(service)` returns the usernames associated with a service, not their
+secret values. On Linux/BSD, an item attribute-read or decode failure returns an
+error and no partial list. Callers should check the error before treating the
+result as a complete inventory. A service with no matching items still returns
+an empty list without an error.
+
 ## Direct CLI Usage
 
 While this library provides a convenient Go API, you can also interact with the system keyring directly using OS-specific command-line tools. This can be useful for debugging, scripting, or understanding what the library does under the hood. You can use the CLI to set-up the secrets from a script and then access them from Go, or vice-versa.
@@ -208,6 +216,14 @@ go test
 Which OS you use *does* matter. If you're using **Linux** or **BSD**, it will
 test the implementation in `keyring_unix.go`. If running the tests
 on **OS X**, it will test the implementation in `keyring_darwin.go`.
+
+The Unix `ListUsers` error regressions use `dbus-run-session` to start isolated
+buses with a test Secret Service; they do not access your desktop keyring.
+They are skipped if `dbus-run-session` is unavailable. To run them alone:
+
+```sh
+go test -race -run '^TestSecretServiceListUsers$' .
+```
 
 ### Mocking
 

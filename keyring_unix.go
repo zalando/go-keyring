@@ -202,7 +202,7 @@ func (s secretServiceProvider) ListUsers(service string) ([]string, error) {
 	for _, item := range items {
 		attrs, err := svc.GetItemAttributes(item)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		if username := attrs["username"]; username != "" {
 			users = append(users, username)
