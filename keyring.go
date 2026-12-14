@@ -18,6 +18,10 @@ var (
 	// On Windows: The service is limited to 32KiB while the password is limited to 2560 bytes
 	// On Linux/Unix: There is no theoretical limit but performance suffers with big values (>100KiB)
 	ErrSetDataTooBig = errors.New("data passed to Set was too big")
+	// ErrNoSecretService is returned on Linux/Unix when no D-Bus session bus
+	// or Secret Service (org.freedesktop.secrets) is available.
+	// Callers should check for it using errors.Is.
+	ErrNoSecretService = errors.New("no secret service available")
 )
 
 // Keyring provides a simple set/get interface for a keyring service.

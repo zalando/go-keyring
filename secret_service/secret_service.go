@@ -3,6 +3,8 @@ package ss
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"unicode/utf8"
 
 	dbus "github.com/godbus/dbus/v5"
@@ -25,6 +27,10 @@ const (
 // ErrPromptDismissed is returned when the user dismisses a prompt shown by the
 // Secret Service, e.g. by cancelling an unlock dialog.
 var ErrPromptDismissed = errors.New("secret service prompt dismissed")
+
+// ErrNoSecretService is returned when no D-Bus session bus or Secret Service
+// (org.freedesktop.secrets) is available.
+var ErrNoSecretService = errors.New("no secret service available")
 
 // Secret defines a org.freedesk.Secret.Item secret struct.
 type Secret struct {
@@ -61,7 +67,28 @@ type SecretService struct {
 func NewSecretService() (*SecretService, error) {
 	conn, err := dbus.SessionBus()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrNoSecretService, err)
+	}
+
+	return newSecretService(conn)
+}
+
+func newSecretService(conn *dbus.Conn) (*SecretService, error) {
+	var hasOwner bool
+	err := conn.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, serviceName).Store(&hasOwner)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNoSecretService, err)
+	}
+
+	if !hasOwner {
+		var activatable []string
+		err := conn.BusObject().Call("org.freedesktop.DBus.ListActivatableNames", 0).Store(&activatable)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrNoSecretService, err)
+		}
+		if !slices.Contains(activatable, serviceName) {
+			return nil, ErrNoSecretService
+		}
 	}
 
 	return &SecretService{
@@ -70,13 +97,41 @@ func NewSecretService() (*SecretService, error) {
 	}, nil
 }
 
+// wrapDBusError wraps D-Bus errors that indicate no Secret Service is available
+// or could not be activated with ErrNoSecretService.
+func wrapDBusError(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	var name string
+	var dbusErr dbus.Error
+	var dbusErrPtr *dbus.Error
+	switch {
+	case errors.As(err, &dbusErr):
+		name = dbusErr.Name
+	case errors.As(err, &dbusErrPtr) && dbusErrPtr != nil:
+		name = dbusErrPtr.Name
+	default:
+		return err
+	}
+
+	if name == "org.freedesktop.DBus.Error.ServiceUnknown" ||
+		name == "org.freedesktop.DBus.Error.NameHasNoOwner" ||
+		strings.HasPrefix(name, "org.freedesktop.DBus.Error.Spawn.") {
+		return fmt.Errorf("%w: %w", ErrNoSecretService, err)
+	}
+
+	return err
+}
+
 // OpenSession opens a secret service session.
 func (s *SecretService) OpenSession() (dbus.BusObject, error) {
 	var disregard dbus.Variant
 	var sessionPath dbus.ObjectPath
 	err := s.object.Call(serviceInterface+".OpenSession", 0, "plain", dbus.MakeVariant("")).Store(&disregard, &sessionPath)
 	if err != nil {
-		return nil, err
+		return nil, wrapDBusError(err)
 	}
 
 	return s.Object(serviceName, sessionPath), nil
@@ -88,7 +143,7 @@ func (s *SecretService) CheckCollectionPath(path dbus.ObjectPath) error {
 	obj := s.Conn.Object(serviceName, servicePath)
 	val, err := obj.GetProperty(collectionsInterface)
 	if err != nil {
-		return err
+		return wrapDBusError(err)
 	}
 	paths := val.Value().([]dbus.ObjectPath)
 	for _, p := range paths {
@@ -119,7 +174,7 @@ func (s *SecretService) Unlock(collection dbus.ObjectPath) error {
 	var prompt dbus.ObjectPath
 	err := s.object.Call(serviceInterface+".Unlock", 0, []dbus.ObjectPath{collection}).Store(&unlocked, &prompt)
 	if err != nil {
-		return err
+		return wrapDBusError(err)
 	}
 
 	v, err := s.handlePrompt(prompt)
@@ -154,7 +209,7 @@ func (s *SecretService) CreateCollection(label string) (dbus.BusObject, error) {
 	err := s.object.Call(serviceInterface+".CreateCollection", 0, properties, "").
 		Store(&collection, &prompt)
 	if err != nil {
-		return nil, err
+		return nil, wrapDBusError(err)
 	}
 
 	v, err := s.handlePrompt(prompt)
@@ -181,7 +236,7 @@ func (s *SecretService) CreateItem(collection dbus.BusObject, label string, attr
 	err := collection.Call(collectionInterface+".CreateItem", 0,
 		properties, secret, true).Store(&item, &prompt)
 	if err != nil {
-		return err
+		return wrapDBusError(err)
 	}
 
 	_, err = s.handlePrompt(prompt)
@@ -237,7 +292,7 @@ func (s *SecretService) SearchItems(collection dbus.BusObject, search interface{
 	var results []dbus.ObjectPath
 	err := collection.Call(collectionInterface+".SearchItems", 0, search).Store(&results)
 	if err != nil {
-		return nil, err
+		return nil, wrapDBusError(err)
 	}
 
 	return results, nil
@@ -248,7 +303,7 @@ func (s *SecretService) GetSecret(itemPath dbus.ObjectPath, session dbus.ObjectP
 	var secret Secret
 	err := s.Object(serviceName, itemPath).Call(itemInterface+".GetSecret", 0, session).Store(&secret)
 	if err != nil {
-		return nil, err
+		return nil, wrapDBusError(err)
 	}
 
 	return &secret, nil
@@ -259,7 +314,7 @@ func (s *SecretService) GetItemAttributes(itemPath dbus.ObjectPath) (map[string]
 	obj := s.Object(serviceName, itemPath)
 	variant, err := obj.GetProperty(itemInterface + ".Attributes")
 	if err != nil {
-		return nil, err
+		return nil, wrapDBusError(err)
 	}
 
 	attrs, ok := variant.Value().(map[string]string)
@@ -275,7 +330,7 @@ func (s *SecretService) Delete(itemPath dbus.ObjectPath) error {
 	var prompt dbus.ObjectPath
 	err := s.Object(serviceName, itemPath).Call(itemInterface+".Delete", 0).Store(&prompt)
 	if err != nil {
-		return err
+		return wrapDBusError(err)
 	}
 
 	_, err = s.handlePrompt(prompt)
