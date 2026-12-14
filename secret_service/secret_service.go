@@ -211,15 +211,19 @@ func (s *SecretService) handlePrompt(prompt dbus.ObjectPath) (dbus.Variant, erro
 
 		promptSignal := make(chan *dbus.Signal, 1)
 		s.Signal(promptSignal)
+		defer s.RemoveSignal(promptSignal)
 
 		err = s.Object(serviceName, prompt).Call(promptInterface+".Prompt", 0, "").Err
 		if err != nil {
 			return dbus.MakeVariant(""), err
 		}
 
-		signal := <-promptSignal
-		switch signal.Name {
-		case promptInterface + ".Completed":
+		// The channel receives every signal the connection receives, not
+		// only this prompt's, so wait for the one we asked for.
+		for signal := range promptSignal {
+			if signal.Path != prompt || signal.Name != promptInterface+".Completed" {
+				continue
+			}
 			if dismissed := signal.Body[0].(bool); dismissed {
 				return dbus.MakeVariant(""), ErrPromptDismissed
 			}

@@ -65,16 +65,21 @@ func TestNewSecretValuePreserved(t *testing.T) {
 	}
 }
 
-// fakePrompt is a Secret Service prompt that completes with a fixed result.
+// fakePrompt is a Secret Service prompt that completes with a fixed result,
+// after emitting the signals in before.
 type fakePrompt struct {
 	conn      *dbus.Conn
 	path      dbus.ObjectPath
 	dismissed bool
 	result    []dbus.ObjectPath
+	before    []*dbus.Signal
 }
 
 func (p *fakePrompt) Prompt(windowID string) *dbus.Error {
 	go func() {
+		for _, signal := range p.before {
+			_ = p.conn.Emit(signal.Path, signal.Name, signal.Body...)
+		}
 		_ = p.conn.Emit(p.path, promptInterface+".Completed", p.dismissed, dbus.MakeVariant(p.result))
 	}()
 	return nil
@@ -90,8 +95,9 @@ func (s *fakeService) Unlock(objects []dbus.ObjectPath) ([]dbus.ObjectPath, dbus
 }
 
 // newTestSecretService starts a private D-Bus daemon serving a fake Secret
-// Service whose unlock prompt completes with the given result.
-func newTestSecretService(t *testing.T, dismissed bool, result []dbus.ObjectPath) *SecretService {
+// Service whose unlock prompt emits the signals in before and then completes
+// with the given result.
+func newTestSecretService(t *testing.T, dismissed bool, result []dbus.ObjectPath, before ...*dbus.Signal) *SecretService {
 	t.Helper()
 	if _, err := exec.LookPath("dbus-daemon"); err != nil {
 		t.Skip("dbus-daemon not found")
@@ -129,7 +135,7 @@ func newTestSecretService(t *testing.T, dismissed bool, result []dbus.ObjectPath
 	if err := serviceConn.Export(&fakeService{prompt: promptPath}, servicePath, serviceInterface); err != nil {
 		t.Fatal(err)
 	}
-	prompt := &fakePrompt{conn: serviceConn, path: promptPath, dismissed: dismissed, result: result}
+	prompt := &fakePrompt{conn: serviceConn, path: promptPath, dismissed: dismissed, result: result, before: before}
 	if err := serviceConn.Export(prompt, promptPath, promptInterface); err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +162,28 @@ func TestUnlockPromptDismissed(t *testing.T) {
 // the prompt.
 func TestUnlockPromptAccepted(t *testing.T) {
 	svc := newTestSecretService(t, false, []dbus.ObjectPath{loginCollectionAlias})
+
+	if err := svc.Unlock(loginCollectionAlias); err != nil {
+		t.Errorf("Expected no error, got %v", err)
+	}
+}
+
+// TestUnlockUnrelatedSignalFirst tests that Unlock keeps waiting for this
+// prompt's Completed signal when an unrelated signal arrives first.
+// NewSecretService uses the shared dbus.SessionBus() connection, so signals
+// matched by an application's own match rules on that connection are
+// delivered to the prompt channel too.
+func TestUnlockUnrelatedSignalFirst(t *testing.T) {
+	unrelated := &dbus.Signal{
+		Path: dbus.ObjectPath("/com/example/app"),
+		Name: "com.example.App.Changed",
+		Body: []interface{}{"unrelated"},
+	}
+	svc := newTestSecretService(t, false, []dbus.ObjectPath{loginCollectionAlias}, unrelated)
+
+	if err := svc.AddMatchSignal(dbus.WithMatchInterface("com.example.App")); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := svc.Unlock(loginCollectionAlias); err != nil {
 		t.Errorf("Expected no error, got %v", err)
