@@ -31,3 +31,24 @@ func setCommandOfLen(t *testing.T, n int) (string, error) {
 	overhead := len(short) - 1
 	return setCommand(strings.Repeat("s", n-overhead), "user", "password")
 }
+
+func TestParseDumpKeychainBlob(t *testing.T) {
+	for _, tt := range []struct{ line, want string }{
+		{`    "acct"<blob>="plain"`, `plain`},
+		{`    "acct"<blob>=""`, ``},
+		{`    "acct"<blob>=<NULL>`, ``},
+		{`    "acct"<blob>="a"b"`, `a"b`},
+		{`    "acct"<blob>="x="y"`, `x="y`},
+		{`    "acct"<blob>="0x41"`, `0x41`},
+		{`    "acct"<blob>=0x6A6F73C3A9  "jos\303\251"`, `josé`},
+		{`    "acct"<blob>=0xE794A8E688B7 `, `用户`},
+		{`    "acct"<blob>=0x6261636B5C736C617368  "back\134slash"`, `back\slash`},
+		{`    "acct"<blob>=0x610A62  "a\012b"`, "a\nb"},
+		{`    "acct"<blob>=0xZZ`, ``},
+		{`    "acct"`, ``},
+	} {
+		if got := parseDumpKeychainBlob(tt.line); got != tt.want {
+			t.Errorf("parseDumpKeychainBlob(%q) = %q, want %q", tt.line, got, tt.want)
+		}
+	}
+}

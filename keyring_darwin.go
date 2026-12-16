@@ -199,16 +199,25 @@ func (k macOSXKeychain) ListUsers(service string) ([]string, error) {
 }
 
 func parseDumpKeychainBlob(line string) string {
-	idx := strings.Index(line, `="`)
-	if idx == -1 {
+	_, value, ok := strings.Cut(line, "<blob>=")
+	if !ok {
 		return ""
 	}
-	start := idx + 2
-	end := strings.Index(line[start:], `"`)
-	if end == -1 {
+	// values with non-printable or non-ASCII characters or a backslash are
+	// printed as 0x<hex>, usually followed by an escaped copy in quotes
+	if strings.HasPrefix(value, "0x") {
+		hexValue, _, _ := strings.Cut(value[len("0x"):], " ")
+		dec, err := hex.DecodeString(hexValue)
+		if err != nil {
+			return ""
+		}
+		return string(dec)
+	}
+	// all other values are printed in quotes, with any quotes inside left as is
+	if len(value) < 2 || value[0] != '"' || value[len(value)-1] != '"' {
 		return ""
 	}
-	return line[start : start+end]
+	return value[1 : len(value)-1]
 }
 
 func init() {
