@@ -21,6 +21,8 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"sync/atomic"
+	"syscall"
 
 	"github.com/zalando/go-keyring/internal/shellescape"
 )
@@ -73,7 +75,7 @@ func (k macOSXKeychain) Set(service, username, password string) error {
 		return err
 	}
 
-	cmd := exec.Command(execPathKeychain, "-i")
+	cmd := securityWriteCommand("-i")
 	stdIn, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -116,8 +118,7 @@ func setCommand(service, username, password string) (string, error) {
 
 // Delete deletes a secret, identified by service & user, from the keyring.
 func (k macOSXKeychain) Delete(service, username string) error {
-	out, err := exec.Command(
-		execPathKeychain,
+	out, err := securityWriteCommand(
 		"delete-generic-password",
 		"-s", service,
 		"-a", username).CombinedOutput()
@@ -136,8 +137,7 @@ func (k macOSXKeychain) DeleteAll(service string) error {
 	// Delete each secret in a while loop until there is no more left
 	// under the service
 	for {
-		out, err := exec.Command(
-			execPathKeychain,
+		out, err := securityWriteCommand(
 			"delete-generic-password",
 			"-s", service).CombinedOutput()
 		if strings.Contains(string(out), "could not be found") {
@@ -209,6 +209,16 @@ func parseDumpKeychainBlob(line string) string {
 		return ""
 	}
 	return line[start : start+end]
+}
+
+// securityWriteCommand returns a command that runs /usr/bin/security to change
+// the keychain, in a new process group if SetDetachWrites is enabled.
+func securityWriteCommand(args ...string) *exec.Cmd {
+	cmd := exec.Command(execPathKeychain, args...)
+	if atomic.LoadInt32(&detachWrites) == 1 {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
+	return cmd
 }
 
 func init() {

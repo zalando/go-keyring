@@ -1,6 +1,9 @@
 package keyring
 
-import "errors"
+import (
+	"errors"
+	"sync/atomic"
+)
 
 // provider set in the init function by the relevant os file e.g.:
 // keyring_unix.go
@@ -57,4 +60,31 @@ func DeleteAll(service string) error {
 // ListUsers returns a list of all users for a given service
 func ListUsers(service string) ([]string, error) {
 	return provider.ListUsers(service)
+}
+
+// detachWrites is 1 when writes should run outside the caller's process group.
+var detachWrites int32
+
+// SetDetachWrites controls whether keyring writes run outside the caller's
+// process group. It is disabled by default.
+//
+// On macOS, Set, Delete and DeleteAll run /usr/bin/security as a child
+// process in the caller's process group. A signal sent to that group, such as
+// Ctrl+C in a terminal, a terminal hangup, or a kill of the whole group, also
+// stops the child and can interrupt a write that the caller has already
+// decided to make. The caller cannot prevent this with os/signal.Notify,
+// because handled signals are reset to their default action in child
+// processes.
+//
+// When enabled, those children start in a new process group, so such signals
+// only reach the caller. A signal sent to the child itself still stops it.
+// Reads are not affected, so an interrupt still cancels a pending keychain
+// prompt. On other platforms writes don't run a child process, and this has
+// no effect.
+func SetDetachWrites(enabled bool) {
+	var v int32
+	if enabled {
+		v = 1
+	}
+	atomic.StoreInt32(&detachWrites, v)
 }
