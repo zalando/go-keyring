@@ -3,7 +3,10 @@ package ss
 import (
 	"bufio"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -165,6 +168,176 @@ func TestUnlockPromptAccepted(t *testing.T) {
 
 	if err := svc.Unlock(loginCollectionAlias); err != nil {
 		t.Errorf("Expected no error, got %v", err)
+	}
+}
+
+// startIsolatedDBus starts a private dbus-daemon with no activatable services.
+func startIsolatedDBus(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("dbus-daemon"); err != nil {
+		t.Skip("dbus-daemon not found")
+	}
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "session.conf")
+	cfg := fmt.Sprintf(`<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=%s</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+`, dir)
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command("dbus-daemon", "--config-file="+cfgPath, "--nofork", "--print-address")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+
+	address, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(address)
+}
+
+func TestNewSecretServiceNoSessionBus(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(t.TempDir(), "nonexistent.sock"))
+
+	_, err := NewSecretService()
+	if !errors.Is(err, ErrNoSecretService) {
+		t.Fatalf("Expected ErrNoSecretService, got %v", err)
+	}
+}
+
+func TestNewSecretServiceNotOnBus(t *testing.T) {
+	address := startIsolatedDBus(t)
+	conn, err := dbus.Connect(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	_, err = newSecretService(conn)
+	if !errors.Is(err, ErrNoSecretService) {
+		t.Fatalf("Expected ErrNoSecretService, got %v", err)
+	}
+}
+
+func TestNewSecretServiceOwnedOnBus(t *testing.T) {
+	address := startIsolatedDBus(t)
+
+	ownerConn, err := dbus.Connect(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ownerConn.Close() })
+	if _, err := ownerConn.RequestName(serviceName, dbus.NameFlagDoNotQueue); err != nil {
+		t.Fatal(err)
+	}
+
+	clientConn, err := dbus.Connect(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = clientConn.Close() })
+
+	svc, err := newSecretService(clientConn)
+	if err != nil {
+		t.Fatalf("Expected no error, got %v", err)
+	}
+	if svc == nil {
+		t.Fatal("Expected non-nil SecretService")
+	}
+}
+
+func TestWrapDBusError(t *testing.T) {
+	tests := []struct {
+		name               string
+		err                error
+		wantNoSecretSvcErr bool
+	}{
+		{
+			name:               "nil",
+			err:                nil,
+			wantNoSecretSvcErr: false,
+		},
+		{
+			name:               "ServiceUnknown value",
+			err:                dbus.Error{Name: "org.freedesktop.DBus.Error.ServiceUnknown", Body: []any{"not provided by any .service files"}},
+			wantNoSecretSvcErr: true,
+		},
+		{
+			name:               "ServiceUnknown pointer",
+			err:                &dbus.Error{Name: "org.freedesktop.DBus.Error.ServiceUnknown"},
+			wantNoSecretSvcErr: true,
+		},
+		{
+			name:               "NameHasNoOwner",
+			err:                dbus.Error{Name: "org.freedesktop.DBus.Error.NameHasNoOwner"},
+			wantNoSecretSvcErr: true,
+		},
+		{
+			name:               "Spawn.ExecFailed",
+			err:                dbus.Error{Name: "org.freedesktop.DBus.Error.Spawn.ExecFailed"},
+			wantNoSecretSvcErr: true,
+		},
+		{
+			name:               "Spawn.ChildExited",
+			err:                dbus.Error{Name: "org.freedesktop.DBus.Error.Spawn.ChildExited"},
+			wantNoSecretSvcErr: true,
+		},
+		{
+			name:               "AccessDenied",
+			err:                dbus.Error{Name: "org.freedesktop.DBus.Error.AccessDenied"},
+			wantNoSecretSvcErr: false,
+		},
+		{
+			name:               "NoReply",
+			err:                dbus.Error{Name: "org.freedesktop.DBus.Error.NoReply"},
+			wantNoSecretSvcErr: false,
+		},
+		{
+			name:               "ErrPromptDismissed",
+			err:                ErrPromptDismissed,
+			wantNoSecretSvcErr: false,
+		},
+		{
+			name:               "generic error",
+			err:                errors.New("some error"),
+			wantNoSecretSvcErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := wrapDBusError(tt.err)
+			if errors.Is(got, ErrNoSecretService) != tt.wantNoSecretSvcErr {
+				t.Errorf("wrapDBusError(%v): errors.Is(ErrNoSecretService) = %v, want %v", tt.err, errors.Is(got, ErrNoSecretService), tt.wantNoSecretSvcErr)
+			}
+			if tt.err != nil && tt.wantNoSecretSvcErr {
+				var dbusErr dbus.Error
+				var dbusErrPtr *dbus.Error
+				if !errors.As(got, &dbusErr) && !errors.As(got, &dbusErrPtr) {
+					t.Errorf("wrapDBusError(%v) did not preserve underlying dbus.Error", tt.err)
+				}
+			}
+		})
 	}
 }
 
