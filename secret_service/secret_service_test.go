@@ -338,6 +338,9 @@ func TestWrapDBusError(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
 // TestUnlockUnrelatedSignalFirst tests that Unlock keeps waiting for this
 // prompt's Completed signal when an unrelated signal arrives first.
 // NewSecretService uses the shared dbus.SessionBus() connection, so signals
