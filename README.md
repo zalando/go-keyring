@@ -73,6 +73,16 @@ func main() {
 
 ```
 
+### Protecting writes from signals
+
+On macOS, writes run `/usr/bin/security` as a child process in the caller's process group, so Ctrl+C or a signal sent to the whole group can interrupt a write in progress. Call `SetDetachWrites(true)` to run writes (`Set`, `Delete`, `DeleteAll`) in a new process group instead:
+
+```go
+keyring.SetDetachWrites(true)
+```
+
+Reads are not affected, and the setting has no effect on other platforms.
+
 ## Direct CLI Usage
 
 While this library provides a convenient Go API, you can also interact with the system keyring directly using OS-specific command-line tools. This can be useful for debugging, scripting, or understanding what the library does under the hood. You can use the CLI to set-up the secrets from a script and then access them from Go, or vice-versa.
