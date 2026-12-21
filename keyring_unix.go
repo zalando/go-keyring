@@ -3,6 +3,7 @@
 package keyring
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -11,6 +12,28 @@ import (
 	ss "github.com/zalando/go-keyring/secret_service"
 )
 
+type noSecretServiceError struct {
+	err error
+}
+
+func (e noSecretServiceError) Error() string {
+	return e.err.Error()
+}
+
+func (e noSecretServiceError) Unwrap() []error {
+	return []error{ErrNoSecretService, e.err}
+}
+
+func mapSecretServiceError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ss.ErrNoSecretService) {
+		return noSecretServiceError{err: err}
+	}
+	return err
+}
+
 type secretServiceProvider struct{}
 
 // Set stores user and pass in the keyring under the defined service
@@ -18,13 +41,13 @@ type secretServiceProvider struct{}
 func (s secretServiceProvider) Set(service, user, pass string) error {
 	svc, err := ss.NewSecretService()
 	if err != nil {
-		return err
+		return mapSecretServiceError(err)
 	}
 
 	// open a session
 	session, err := svc.OpenSession()
 	if err != nil {
-		return err
+		return mapSecretServiceError(err)
 	}
 	defer svc.Close(session)
 
@@ -39,14 +62,14 @@ func (s secretServiceProvider) Set(service, user, pass string) error {
 
 	err = svc.Unlock(collection.Path())
 	if err != nil {
-		return err
+		return mapSecretServiceError(err)
 	}
 
 	err = svc.CreateItem(collection,
 		fmt.Sprintf("Password for '%s' on '%s'", user, service),
 		attributes, secret)
 	if err != nil {
-		return err
+		return mapSecretServiceError(err)
 	}
 
 	return nil
@@ -63,12 +86,12 @@ func (s secretServiceProvider) findItem(svc *ss.SecretService, service, user str
 
 	err := svc.Unlock(collection.Path())
 	if err != nil {
-		return "", err
+		return "", mapSecretServiceError(err)
 	}
 
 	results, err := svc.SearchItems(collection, search)
 	if err != nil {
-		return "", err
+		return "", mapSecretServiceError(err)
 	}
 
 	if len(results) == 0 {
@@ -88,12 +111,12 @@ func (s secretServiceProvider) findServiceItems(svc *ss.SecretService, service s
 
 	err := svc.Unlock(collection.Path())
 	if err != nil {
-		return []dbus.ObjectPath{}, err
+		return []dbus.ObjectPath{}, mapSecretServiceError(err)
 	}
 
 	results, err := svc.SearchItems(collection, search)
 	if err != nil {
-		return []dbus.ObjectPath{}, err
+		return []dbus.ObjectPath{}, mapSecretServiceError(err)
 	}
 
 	if len(results) == 0 {
@@ -107,7 +130,7 @@ func (s secretServiceProvider) findServiceItems(svc *ss.SecretService, service s
 func (s secretServiceProvider) Get(service, user string) (string, error) {
 	svc, err := ss.NewSecretService()
 	if err != nil {
-		return "", err
+		return "", mapSecretServiceError(err)
 	}
 
 	item, err := s.findItem(svc, service, user)
@@ -118,19 +141,19 @@ func (s secretServiceProvider) Get(service, user string) (string, error) {
 	// open a session
 	session, err := svc.OpenSession()
 	if err != nil {
-		return "", err
+		return "", mapSecretServiceError(err)
 	}
 	defer svc.Close(session)
 
 	// unlock if invdividual item is locked
 	err = svc.Unlock(item)
 	if err != nil {
-		return "", err
+		return "", mapSecretServiceError(err)
 	}
 
 	secret, err := svc.GetSecret(item, session.Path())
 	if err != nil {
-		return "", err
+		return "", mapSecretServiceError(err)
 	}
 
 	return string(secret.Value), nil
@@ -140,7 +163,7 @@ func (s secretServiceProvider) Get(service, user string) (string, error) {
 func (s secretServiceProvider) Delete(service, user string) error {
 	svc, err := ss.NewSecretService()
 	if err != nil {
-		return err
+		return mapSecretServiceError(err)
 	}
 
 	item, err := s.findItem(svc, service, user)
@@ -148,7 +171,7 @@ func (s secretServiceProvider) Delete(service, user string) error {
 		return err
 	}
 
-	return svc.Delete(item)
+	return mapSecretServiceError(svc.Delete(item))
 }
 
 // DeleteAll deletes all secrets for a given service
@@ -160,7 +183,7 @@ func (s secretServiceProvider) DeleteAll(service string) error {
 
 	svc, err := ss.NewSecretService()
 	if err != nil {
-		return err
+		return mapSecretServiceError(err)
 	}
 	// find all items for the service
 	items, err := s.findServiceItems(svc, service)
@@ -173,7 +196,7 @@ func (s secretServiceProvider) DeleteAll(service string) error {
 	for _, item := range items {
 		err = svc.Delete(item)
 		if err != nil {
-			return err
+			return mapSecretServiceError(err)
 		}
 	}
 	return nil
@@ -187,7 +210,7 @@ func (s secretServiceProvider) ListUsers(service string) ([]string, error) {
 
 	svc, err := ss.NewSecretService()
 	if err != nil {
-		return nil, err
+		return nil, mapSecretServiceError(err)
 	}
 
 	items, err := s.findServiceItems(svc, service)
