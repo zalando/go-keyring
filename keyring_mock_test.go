@@ -1,9 +1,27 @@
 package keyring
 
 import (
+	"context"
 	"errors"
 	"testing"
 )
+
+func TestGetContextWithMock(t *testing.T) {
+	old := provider
+	t.Cleanup(func() { provider = old })
+	MockInit()
+	if err := Set(service, user, password); err != nil {
+		t.Fatal(err)
+	}
+	if value, err := GetContext(context.Background(), service, user); err != nil || value != password {
+		t.Fatalf("GetContext: got %q, %v", value, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if value, err := GetContext(ctx, service, user); value != "" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled read: got %q, %v", value, err)
+	}
+}
 
 // TestSet tests setting a user and password in the keyring.
 func TestMockSet(t *testing.T) {

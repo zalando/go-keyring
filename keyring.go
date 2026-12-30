@@ -1,6 +1,9 @@
 package keyring
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 // provider set in the init function by the relevant os file e.g.:
 // keyring_unix.go
@@ -41,6 +44,21 @@ func Set(service, user, password string) error {
 
 // Get password from keyring given service and user name.
 func Get(service, user string) (string, error) {
+	return provider.Get(service, user)
+}
+
+// GetContext is like Get, but checks ctx before starting a read. On macOS,
+// cancellation also stops and waits for the running security command. Other
+// providers cannot interrupt a read once it has started.
+func GetContext(ctx context.Context, service, user string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if p, ok := provider.(interface {
+		GetContext(context.Context, string, string) (string, error)
+	}); ok {
+		return p.GetContext(ctx, service, user)
+	}
 	return provider.Get(service, user)
 }
 

@@ -15,6 +15,7 @@
 package keyring
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -33,20 +34,24 @@ const (
 	base64EncodingPrefix = "go-keyring-base64:"
 )
 
-type macOSXKeychain struct{}
-
-// func (*MacOSXKeychain) IsAvailable() bool {
-// 	return exec.Command(execPathKeychain).Run() != exec.ErrNotFound
-// }
+type macOSXKeychain struct {
+	readCommand func(context.Context, string, ...string) *exec.Cmd
+}
 
 // Get password from macos keyring given service and user name.
 func (k macOSXKeychain) Get(service, username string) (string, error) {
-	out, err := exec.Command(
-		execPathKeychain,
+	return k.GetContext(context.Background(), service, username)
+}
+
+func (k macOSXKeychain) GetContext(ctx context.Context, service, username string) (string, error) {
+	out, err := k.readCommand(ctx, execPathKeychain,
 		"find-generic-password",
 		"-s", service,
 		"-wa", username).CombinedOutput()
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		if strings.Contains(string(out), "could not be found") {
 			err = ErrNotFound
 		}
@@ -212,7 +217,7 @@ func parseDumpKeychainBlob(line string) string {
 }
 
 func init() {
-	p := macOSXKeychain{}
+	p := macOSXKeychain{readCommand: exec.CommandContext}
 	provider = p
 	restoreProvider = func() { provider = p }
 }
