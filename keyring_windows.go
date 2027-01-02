@@ -7,10 +7,19 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/danieljoos/wincred"
+)
+
+const (
+	// encodingAttributeKeyword marks credentials written by go-keyring so Get
+	// can return the stored bytes verbatim without guessing whether they are
+	// UTF-16LE. Uses the Win32 <CompanyName>_<Name> naming convention.
+	encodingAttributeKeyword = "zalando_go-keyring_encoding"
+	encodingRaw              = "raw"
 )
 
 type windowsKeychain struct{}
@@ -25,14 +34,28 @@ func (k windowsKeychain) Get(service, username string) (string, error) {
 		return "", err
 	}
 
-	return decodeCredentialBlob(cred.CredentialBlob), nil
+	return decodeCredential(cred.CredentialBlob, cred.Attributes), nil
 }
 
-// decodeCredentialBlob returns the secret held in a credential blob. go-keyring
-// stores UTF-8, but cmdkey, the Credential Manager UI and other tools (such as
-// Python's keyring) store UTF-16LE. A blob is read as UTF-16LE when it has an
-// even length, contains a NUL byte or is not valid UTF-8, and decodes to valid
-// UTF-16; anything else is returned as is.
+// decodeCredential returns the secret held in a credential. Credentials tagged
+// with zalando_go-keyring_encoding=raw by Set are returned verbatim; unmarked
+// credentials (written by earlier versions or external tools) fall back to
+// decodeCredentialBlob.
+func decodeCredential(blob []byte, attrs []wincred.CredentialAttribute) string {
+	for _, attr := range attrs {
+		if attr.Keyword == encodingAttributeKeyword && string(attr.Value) == encodingRaw {
+			return string(blob)
+		}
+	}
+	return decodeCredentialBlob(blob)
+}
+
+// decodeCredentialBlob returns the secret held in an unmarked credential blob.
+// go-keyring stores raw bytes (UTF-8 or binary), while cmdkey, the Credential
+// Manager UI and other tools (such as Python's keyring) store UTF-16LE. A blob
+// is read as UTF-16LE when it has an even length, contains a NUL byte or is not
+// valid UTF-8, decodes to valid UTF-16, and every decoded rune is a text
+// character; anything else is returned as is.
 func decodeCredentialBlob(blob []byte) string {
 	if len(blob) == 0 || len(blob)%2 != 0 || (bytes.IndexByte(blob, 0) < 0 && utf8.Valid(blob)) {
 		return string(blob)
@@ -49,7 +72,17 @@ func decodeCredentialBlob(blob []byte) string {
 			return string(blob)
 		}
 	}
-	return string(utf16.Decode(units))
+	runes := utf16.Decode(units)
+	for _, r := range runes {
+		if !isTextRune(r) {
+			return string(blob)
+		}
+	}
+	return string(runes)
+}
+
+func isTextRune(r rune) bool {
+	return unicode.IsGraphic(r) || r == '\t' || r == '\n' || r == '\r' || unicode.Is(unicode.Cf, r)
 }
 
 // Set stores stores user and pass in the keyring under the defined service
@@ -74,6 +107,12 @@ func (k windowsKeychain) Set(service, username, password string) error {
 	cred := wincred.NewGenericCredential(k.credName(service, username))
 	cred.UserName = username
 	cred.CredentialBlob = []byte(password)
+	cred.Attributes = []wincred.CredentialAttribute{
+		{
+			Keyword: encodingAttributeKeyword,
+			Value:   []byte(encodingRaw),
+		},
+	}
 	return cred.Write()
 }
 
