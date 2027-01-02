@@ -71,7 +71,7 @@ type fakePrompt struct {
 	conn      *dbus.Conn
 	path      dbus.ObjectPath
 	dismissed bool
-	result    []dbus.ObjectPath
+	result    interface{}
 	before    []*dbus.Signal
 }
 
@@ -85,19 +85,23 @@ func (p *fakePrompt) Prompt(windowID string) *dbus.Error {
 	return nil
 }
 
-// fakeService is a Secret Service that always asks for a prompt to unlock.
+// fakeService is a Secret Service that serves Unlock and CreateCollection calls
+// for tests.
 type fakeService struct {
-	prompt dbus.ObjectPath
+	prompt           dbus.ObjectPath
+	collection       dbus.ObjectPath
+	collectionPrompt dbus.ObjectPath
 }
 
 func (s *fakeService) Unlock(objects []dbus.ObjectPath) ([]dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
 	return []dbus.ObjectPath{}, s.prompt, nil
 }
 
-// newTestSecretService starts a private D-Bus daemon serving a fake Secret
-// Service whose unlock prompt emits the signals in before and then completes
-// with the given result.
-func newTestSecretService(t *testing.T, dismissed bool, result []dbus.ObjectPath, before ...*dbus.Signal) *SecretService {
+func (s *fakeService) CreateCollection(properties map[string]dbus.Variant, alias string) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
+	return s.collection, s.collectionPrompt, nil
+}
+
+func startTestSecretService(t *testing.T, svc *fakeService, prompt *fakePrompt) *SecretService {
 	t.Helper()
 	if _, err := exec.LookPath("dbus-daemon"); err != nil {
 		t.Skip("dbus-daemon not found")
@@ -131,13 +135,14 @@ func newTestSecretService(t *testing.T, dismissed bool, result []dbus.ObjectPath
 	}
 
 	serviceConn := connect()
-	promptPath := dbus.ObjectPath("/org/freedesktop/secrets/prompt/p1")
-	if err := serviceConn.Export(&fakeService{prompt: promptPath}, servicePath, serviceInterface); err != nil {
+	if err := serviceConn.Export(svc, servicePath, serviceInterface); err != nil {
 		t.Fatal(err)
 	}
-	prompt := &fakePrompt{conn: serviceConn, path: promptPath, dismissed: dismissed, result: result, before: before}
-	if err := serviceConn.Export(prompt, promptPath, promptInterface); err != nil {
-		t.Fatal(err)
+	if prompt != nil {
+		prompt.conn = serviceConn
+		if err := serviceConn.Export(prompt, prompt.path, promptInterface); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := serviceConn.RequestName(serviceName, dbus.NameFlagDoNotQueue); err != nil {
 		t.Fatal(err)
@@ -145,6 +150,19 @@ func newTestSecretService(t *testing.T, dismissed bool, result []dbus.ObjectPath
 
 	conn := connect()
 	return &SecretService{conn, conn.Object(serviceName, servicePath)}
+}
+
+// newTestSecretService starts a private D-Bus daemon serving a fake Secret
+// Service whose unlock prompt emits the signals in before and then completes
+// with the given result.
+func newTestSecretService(t *testing.T, dismissed bool, result []dbus.ObjectPath, before ...*dbus.Signal) *SecretService {
+	t.Helper()
+	promptPath := dbus.ObjectPath("/org/freedesktop/secrets/prompt/p1")
+	return startTestSecretService(
+		t,
+		&fakeService{prompt: promptPath},
+		&fakePrompt{path: promptPath, dismissed: dismissed, result: result, before: before},
+	)
 }
 
 // TestUnlockPromptDismissed tests that Unlock fails when the user dismisses
@@ -187,5 +205,63 @@ func TestUnlockUnrelatedSignalFirst(t *testing.T) {
 
 	if err := svc.Unlock(loginCollectionAlias); err != nil {
 		t.Errorf("Expected no error, got %v", err)
+	}
+}
+
+// TestCreateCollectionNoPrompt tests that CreateCollection preserves the
+// collection path returned directly when no prompt is needed.
+func TestCreateCollectionNoPrompt(t *testing.T) {
+	want := dbus.ObjectPath("/org/freedesktop/secrets/collection/test")
+	svc := startTestSecretService(
+		t,
+		&fakeService{collection: want, collectionPrompt: dbus.ObjectPath("/")},
+		nil,
+	)
+
+	col, err := svc.CreateCollection("test")
+	if err != nil {
+		t.Fatalf("Expected no error, got %v", err)
+	}
+	if col.Path() != want {
+		t.Errorf("Expected collection path %q, got %q", want, col.Path())
+	}
+}
+
+// TestCreateCollectionPromptAccepted tests that CreateCollection extracts the
+// dbus.ObjectPath from the Prompt.Completed variant when prompting is required.
+func TestCreateCollectionPromptAccepted(t *testing.T) {
+	want := dbus.ObjectPath("/org/freedesktop/secrets/collection/test")
+	promptPath := dbus.ObjectPath("/org/freedesktop/secrets/prompt/p1")
+	svc := startTestSecretService(
+		t,
+		&fakeService{collection: dbus.ObjectPath("/"), collectionPrompt: promptPath},
+		&fakePrompt{path: promptPath, dismissed: false, result: want},
+	)
+
+	col, err := svc.CreateCollection("test")
+	if err != nil {
+		t.Fatalf("Expected no error, got %v", err)
+	}
+	if col.Path() != want {
+		t.Errorf("Expected collection path %q, got %q", want, col.Path())
+	}
+}
+
+// TestCreateCollectionPromptDismissed tests that CreateCollection returns
+// ErrPromptDismissed when the user dismisses the prompt.
+func TestCreateCollectionPromptDismissed(t *testing.T) {
+	promptPath := dbus.ObjectPath("/org/freedesktop/secrets/prompt/p1")
+	svc := startTestSecretService(
+		t,
+		&fakeService{collection: dbus.ObjectPath("/"), collectionPrompt: promptPath},
+		&fakePrompt{path: promptPath, dismissed: true, result: dbus.ObjectPath("/")},
+	)
+
+	col, err := svc.CreateCollection("test")
+	if !errors.Is(err, ErrPromptDismissed) {
+		t.Errorf("Expected error %v, got %v", ErrPromptDismissed, err)
+	}
+	if col != nil {
+		t.Errorf("Expected nil collection on dismissed prompt, got %v", col)
 	}
 }

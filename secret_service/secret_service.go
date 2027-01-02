@@ -162,8 +162,8 @@ func (s *SecretService) CreateCollection(label string) (dbus.BusObject, error) {
 		return nil, err
 	}
 
-	if v.String() != "" {
-		collection = dbus.ObjectPath(v.String())
+	if path, ok := v.Value().(dbus.ObjectPath); ok && path != "" && path != dbus.ObjectPath("/") {
+		collection = path
 	}
 
 	return s.Object(serviceName, collection), nil
